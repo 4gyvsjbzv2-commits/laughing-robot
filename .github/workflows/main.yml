@@ -1,1 +1,146 @@
+name: Build GILLA VR
 
+on:
+  push:
+  workflow_dispatch:
+
+env:
+  GODOT_VERSION: "4.8"
+  VENDORS_VERSION: "5.1.0-stable"
+
+jobs:
+  quest-apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Unpack the project
+        run: |
+          set -euo pipefail
+          SRC="$RUNNER_TEMP/src"
+          mkdir -p "$SRC"
+          zip_file=$(find . -maxdepth 1 -iname '*.zip' -print -quit)
+          if [ -n "$zip_file" ]; then
+            unzip -q "$zip_file" -d "$SRC"
+          else
+            cp -r . "$SRC/"
+          fi
+          found=$(find "$SRC" -name project.godot -print -quit)
+          if [ -z "$found" ]; then
+            echo "::error::No project.godot found. Upload GILLA.zip to the top of the repository."
+            exit 1
+          fi
+          echo "PROJECT=$(dirname "$found")" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android SDK
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platform-tools" "build-tools;36.1.0" "platforms;android-36" "ndk;29.0.14206865" "cmake;3.22.1" > /dev/null
+
+      - name: Godot and export templates
+        run: |
+          set -euo pipefail
+          base="https://github.com/godotengine/godot-builds/releases/download/${GODOT_VERSION}-stable"
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o godot.zip "$base/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          curl -fsSL --retry 3 -o templates.tpz "$base/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+          mkdir -p bin tpl
+          unzip -q godot.zip -d bin
+          mv "bin/Godot_v${GODOT_VERSION}-stable_linux.x86_64" bin/godot
+          chmod +x bin/godot
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          unzip -q templates.tpz -d tpl
+          dest="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          mkdir -p "$dest"
+          mv tpl/templates/* "$dest/"
+          rm templates.tpz godot.zip
+
+      - name: OpenXR vendors plugin (Quest support)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o vendors.zip "https://github.com/GodotVR/godot_openxr_vendors/releases/download/${VENDORS_VERSION}/godotopenxrvendorsaddon.zip"
+          unzip -q vendors.zip -d vendors
+          dir=$(find vendors -type d -name godotopenxrvendors -print -quit)
+          mkdir -p "$PROJECT/addons"
+          cp -r "$dir" "$PROJECT/addons/"
+
+      # Cached so new builds install over old ones on the headset.
+      - name: Signing key cache
+        uses: actions/cache@v5
+        with:
+          path: ~/keys
+          key: gilla-debug-keystore-v1
+
+      - name: Editor settings and debug key
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/keys" "$HOME/.config/godot"
+          if [ ! -f "$HOME/keys/debug.keystore" ]; then
+            keytool -genkeypair -keystore "$HOME/keys/debug.keystore" -storepass android -keypass android \
+              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          cat > "$HOME/.config/godot/editor_settings-${GODOT_VERSION}.tres" <<CFG
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          export/android/debug_keystore = "$HOME/keys/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          CFG
+
+      - name: Import assets
+        run: |
+          set -uo pipefail
+          # the first pass registers the plugin
+          timeout 600 godot --headless --xr-mode off --path "$PROJECT" --import > /dev/null 2>&1 || true
+          timeout 600 godot --headless --xr-mode off --path "$PROJECT" --import 2>&1 | tee import.log
+          if grep -E "SCRIPT ERROR|Parse Error|SHADER ERROR|Failed to load script" import.log; then
+            echo "::error::Godot found errors in the project (see above)"
+            exit 1
+          fi
+
+      - name: Play-test without a headset
+        run: |
+          set -uo pipefail
+          timeout 600 godot --headless --xr-mode off --path "$PROJECT" --fixed-fps 72 -- --smoketest 2>&1 | tee smoke.log
+          if grep -E "SCRIPT ERROR|Parse Error|SHADER ERROR" smoke.log || ! grep -q "SMOKE: done" smoke.log; then
+            echo "::error::The play-test failed (see smoke.log)"
+            exit 1
+          fi
+          grep "SMOKE: WARN" smoke.log | sed 's/^/::warning::/' || true
+
+      - name: Export Quest APK
+        run: |
+          set -uo pipefail
+          mkdir -p "$PROJECT/build"
+          godot --headless --xr-mode off --path "$PROJECT" --install-android-build-template \
+            --export-debug "Meta Quest" "$PROJECT/build/GILLA.apk" 2>&1 | tee export.log
+          if [ ! -s "$PROJECT/build/GILLA.apk" ]; then
+            echo "::error::No APK was produced (see export.log)"
+            exit 1
+          fi
+          cp "$PROJECT/build/GILLA.apk" "$GITHUB_WORKSPACE/GILLA.apk"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v6
+        with:
+          name: GILLA-Quest-APK
+          path: GILLA.apk
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: build-logs
+          path: "*.log"
+          if-no-files-found: ignore
