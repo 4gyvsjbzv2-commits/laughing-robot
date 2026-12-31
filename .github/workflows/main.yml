@@ -1,4 +1,4 @@
-name: Build GILLA VR
+name: Build Mochi Pals
 
 on:
   push:
@@ -28,7 +28,7 @@ jobs:
           fi
           found=$(find "$SRC" -name project.godot -print -quit)
           if [ -z "$found" ]; then
-            echo "::error::No project.godot found. Upload GILLA.zip to the top of the repository."
+            echo "::error::No project.godot found. Upload MochiPals.zip to the top of the repository."
             exit 1
           fi
           echo "PROJECT=$(dirname "$found")" >> "$GITHUB_ENV"
@@ -77,7 +77,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ~/keys
-          key: gilla-debug-keystore-v1
+          key: mochi-debug-keystore-v1
 
       - name: Editor settings and debug key
         run: |
@@ -124,18 +124,18 @@ jobs:
           set -uo pipefail
           mkdir -p "$PROJECT/build"
           godot --headless --xr-mode off --path "$PROJECT" --install-android-build-template \
-            --export-debug "Meta Quest" "$PROJECT/build/GILLA.apk" 2>&1 | tee export.log
-          if [ ! -s "$PROJECT/build/GILLA.apk" ]; then
+            --export-debug "Meta Quest" "$PROJECT/build/MochiPals.apk" 2>&1 | tee export.log
+          if [ ! -s "$PROJECT/build/MochiPals.apk" ]; then
             echo "::error::No APK was produced (see export.log)"
             exit 1
           fi
-          cp "$PROJECT/build/GILLA.apk" "$GITHUB_WORKSPACE/GILLA.apk"
+          cp "$PROJECT/build/MochiPals.apk" "$GITHUB_WORKSPACE/MochiPals.apk"
 
       - name: Upload APK
         uses: actions/upload-artifact@v6
         with:
-          name: GILLA-Quest-APK
-          path: GILLA.apk
+          name: MochiPals-Quest-APK
+          path: MochiPals.apk
 
       - name: Upload logs
         if: always()
